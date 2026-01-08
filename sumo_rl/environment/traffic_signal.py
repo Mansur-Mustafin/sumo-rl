@@ -125,11 +125,11 @@ class TrafficSignal:
                 raise NotImplementedError(f"Reward function {reward_fn} not implemented")
         return reward_fn
 
+    ##############
+    # FIX PHASES #
+    ##############
     def _build_phases(self):
         phases = self.sumo.trafficlight.getAllProgramLogics(self.id)[0].phases
-        if self.env.fixed_ts:
-            self.num_green_phases = len(phases) // 2  # Number of green phases == number of phases (green+yellow) divided by 2
-            return
 
         self.green_phases = []
         self.yellow_dict = {}
@@ -137,28 +137,51 @@ class TrafficSignal:
             state = phase.state
             if "y" not in state and (state.count("r") + state.count("s") != len(state)):
                 self.green_phases.append(self.sumo.trafficlight.Phase(60, state))
+
+        if not self.green_phases:
+            for phase in phases:
+                state = phase.state
+                if ("G" in state) or ("g" in state):
+                    self.green_phases.append(self.sumo.trafficlight.Phase(60, state))
+
         self.num_green_phases = len(self.green_phases)
         self.all_phases = self.green_phases.copy()
 
-        for i, p1 in enumerate(self.green_phases):
-            for j, p2 in enumerate(self.green_phases):
-                if i == j:
-                    continue
-                yellow_state = ""
-                for s in range(len(p1.state)):
-                    if (p1.state[s] == "G" or p1.state[s] == "g") and (p2.state[s] == "r" or p2.state[s] == "s"):
-                        yellow_state += "y"
-                    else:
-                        yellow_state += p1.state[s]
-                self.yellow_dict[(i, j)] = len(self.all_phases)
-                self.all_phases.append(self.sumo.trafficlight.Phase(self.yellow_time, yellow_state))
+        # for i, p1 in enumerate(self.green_phases):
+        #     for j, p2 in enumerate(self.green_phases):
+        #         if i == j:
+        #             continue
+        #         yellow_state = ""
+        #         for s in range(len(p1.state)):
+        #             if (p1.state[s] == "G" or p1.state[s] == "g") and (p2.state[s] == "r" or p2.state[s] == "s"):
+        #                 yellow_state += "y"
+        #             else:
+        #                 yellow_state += p1.state[s]
+        #         self.yellow_dict[(i, j)] = len(self.all_phases)
+        #         self.all_phases.append(self.sumo.trafficlight.Phase(self.yellow_time, yellow_state))
 
-        programs = self.sumo.trafficlight.getAllProgramLogics(self.id)
-        logic = programs[0]
-        logic.type = 0
-        logic.phases = self.all_phases
-        self.sumo.trafficlight.setProgramLogic(self.id, logic)
+        # programs = self.sumo.trafficlight.getAllProgramLogics(self.id)
+        # logic = programs[0]
+        # logic.type = 0
+        # logic.phases = self.all_phases
+        # self.sumo.trafficlight.setProgramLogic(self.id, logic)
         self.sumo.trafficlight.setRedYellowGreenState(self.id, self.all_phases[0].state)
+
+    def _compute_yellow_state(self, from_state: str, to_state: str) -> str:
+        """Compute a yellow transition state on the fly (same logic as the old O(N^2) builder)."""
+        yellow_state = ""
+        L = min(len(from_state), len(to_state))
+        for s in range(L):
+            if (from_state[s] == "G" or from_state[s] == "g") and (to_state[s] == "r" or to_state[s] == "s"):
+                yellow_state += "y"
+            else:
+                yellow_state += from_state[s]
+        if len(from_state) > L:
+            yellow_state += from_state[L:]
+        return yellow_state
+    ##################
+    # END FIX PHASES #
+    ##################
 
     @property
     def time_to_act(self):
@@ -194,9 +217,16 @@ class TrafficSignal:
             self.next_action_time = self.env.sim_step + self.delta_time
         else:
             # self.sumo.trafficlight.setPhase(self.id, self.yellow_dict[(self.green_phase, new_phase)])  # turns yellow
-            self.sumo.trafficlight.setRedYellowGreenState(
-                self.id, self.all_phases[self.yellow_dict[(self.green_phase, new_phase)]].state
-            )
+            ##############
+            # FIX PHASES #
+            ##############
+            cur_state = self.all_phases[self.green_phase].state
+            nxt_state = self.all_phases[new_phase].state
+            yellow_state = self._compute_yellow_state(cur_state, nxt_state)
+            self.sumo.trafficlight.setRedYellowGreenState(self.id, yellow_state)
+            ##################
+            # END FIX PHASES #
+            ##################
             self.green_phase = new_phase
             self.next_action_time = self.env.sim_step + self.delta_time
             self.is_yellow = True
